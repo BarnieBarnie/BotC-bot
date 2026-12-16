@@ -216,7 +216,7 @@ async def game(interaction: discord.Interaction, amount_of_players: app_commands
         channels = await create_channels_or_report(interaction, amount_of_players, storyteller_role)
         if not channels:
             return
-        message = await interaction.followup.send(f"Game commands for {user.display_name}'s game", view=GameControls(), wait=True)
+        message = await interaction.followup.send(f"Game commands for {user.display_name}'s game", view=GameControls(), ephemeral=True, wait=True)
         save_game(user, message.id, channels)
     finally:
         STARTING_GAMES.discard(timer_key(user))
@@ -237,8 +237,23 @@ async def game_existing_channels(interaction: discord.Interaction, day_category:
 
     if not await give_storyteller_role(interaction):
         return
-    callback = await interaction.response.send_message(f"Game commands for {user.display_name}'s game", view=GameControls())
+    callback = await interaction.response.send_message(f"Game commands for {user.display_name}'s game", view=GameControls(), ephemeral=True)
     save_game(user, callback.message_id, GameChannels(day_category, night_category, game_chat_channel, town_square_channel))
+
+@client.tree.command()
+async def controls(interaction: discord.Interaction):
+    """Shows the buttons of your running game again, for when you lost them"""
+    user = interaction.user
+    logger.info(f'{user.display_name} called /controls')
+    if user_key(user) not in Database(interaction.guild).games:
+        await response(interaction, 'You have no running game, start one with /game')
+        return
+    callback = await interaction.response.send_message(f"Game commands for {user.display_name}'s game", view=GameControls(), ephemeral=True)
+    database = Database(interaction.guild)
+    # Only the newest controls work, the game may have ended during the await
+    if user_key(user) in database.games:
+        database.games[user_key(user)]["message_id"] = callback.message_id
+        database.save()
 
 @client.tree.command()
 async def stop_game(interaction: discord.Interaction):

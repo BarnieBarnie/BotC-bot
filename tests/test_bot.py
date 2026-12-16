@@ -56,8 +56,8 @@ def make_interaction(guild, user, message_id=99):
     interaction.message.id = message_id
     interaction.response.send_message = AsyncMock(return_value=SimpleNamespace(message_id=message_id))
     interaction.response.edit_message = AsyncMock()
-    interaction.followup.edit_message = AsyncMock()
-    interaction.followup.send = AsyncMock(return_value=SimpleNamespace(id=message_id))
+    interaction.edit_original_response = AsyncMock()
+    interaction.followup.send = AsyncMock(return_value=SimpleNamespace(id=message_id, delete=AsyncMock()))
     return interaction
 
 
@@ -156,6 +156,7 @@ def test_game_creates_channels_and_starts():
     assert night.create_voice_channel.await_count == 10
     user.add_roles.assert_awaited_once()
     assert isinstance(interaction.followup.send.call_args.kwargs['view'], GameControls)
+    assert interaction.followup.send.call_args.kwargs['ephemeral'] is True
     game = Database(guild).games['1']
     names = {channel.id: channel.name for channel in created}
     assert game['message_id'] == 99
@@ -462,3 +463,17 @@ def test_cancelled_timer_does_not_resume():
     asyncio.run(classes.resume_timers(guild))
     guild.fetch_member.assert_not_awaited()
     assert classes.TIMERS == {}
+
+
+def test_controls_replaces_lost_controls():
+    guild = make_guild()
+    owner = make_member(guild, 1)
+    add_game(guild, owner)
+    interaction = make_interaction(guild, owner, message_id=100)
+    asyncio.run(main.controls.callback(interaction))
+    assert interaction.response.send_message.call_args.kwargs['ephemeral'] is True
+    assert Database(guild).games['1']['message_id'] == 100
+
+    other = make_interaction(guild, make_member(guild, 2))
+    asyncio.run(main.controls.callback(other))
+    assert 'no running game' in sent_text(other)

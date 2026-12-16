@@ -118,6 +118,8 @@ class GameControls(discord.ui.View):
 
     Persistent: the fixed custom IDs let one instance registered at startup handle the buttons of
     every running game. Never change the items of `self`, edit messages with a new GameControls.
+
+    The messages are ephemeral, so only the response of an interaction can edit them.
     """
 
     def __init__(self) -> None:
@@ -127,7 +129,7 @@ class GameControls(discord.ui.View):
         if is_owner(interaction):
             return True
         logger.warning(f'{interaction.user.display_name} clicked on button it has no rights to!')
-        await interaction.response.send_message('These are not the controls of your current game!', ephemeral=True, delete_after=10)
+        await interaction.response.send_message('These are not the controls of your current game! Use /controls to get the right ones.', ephemeral=True, delete_after=10)
         return False
 
     @discord.ui.button(label='Day', style=discord.ButtonStyle.success, custom_id='game_controls:day')
@@ -150,7 +152,7 @@ class GameControls(discord.ui.View):
                     continue
                 await move_member(member, town_square_channel)
 
-        await interaction.followup.edit_message(interaction.message.id, view=GameControls())
+        await interaction.edit_original_response(view=GameControls())
 
     @discord.ui.button(label='Night', style=discord.ButtonStyle.gray, custom_id='game_controls:night')
     async def night(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -176,7 +178,7 @@ class GameControls(discord.ui.View):
         for member, channel in zip(players, night_channels):
             await move_member(member, channel)
 
-        await interaction.followup.edit_message(interaction.message.id, view=GameControls())
+        await interaction.edit_original_response(view=GameControls())
 
     @discord.ui.button(label='Cancel timer', style=discord.ButtonStyle.red, custom_id='game_controls:cancel_timer')
     async def cancel_timer(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -231,9 +233,10 @@ class GameControls(discord.ui.View):
         timer = Timer(time_to_sleep, game_chat_channel, day_category, game_owner, town_square_channel)
         TIMERS[timer.key] = timer
         store_timer_end(game_owner, time.time() + time_to_sleep)
-        await interaction.response.send_message(f'Will return players to Town Square after {selected_value}', ephemeral=True, delete_after=10)
         # Resets the select so the same time can be picked again
-        await interaction.followup.edit_message(interaction.message.id, view=GameControls())
+        await interaction.response.edit_message(view=GameControls())
+        notice = await interaction.followup.send(f'Will return players to Town Square after {selected_value}', ephemeral=True, wait=True)
+        await notice.delete(delay=10)
         await timer.run()
 
 class MyClient(discord.Client):

@@ -29,12 +29,12 @@ uv run main.py
 
 ## Playing
 
-1. `/game 10` creates the channels for 10 players, gives you the Storyteller role and posts the game
-   controls
+1. `/game 10` creates the channels for 10 players, gives you the Storyteller role and shows you the
+   game controls, which only you can see
 2. *Quit game* when done, then `/delete_game_channels`
 
 To play another game with the same channels, use `/game_existing_channels` instead of `/game`.
 
 See `/help` in Discord for all commands. Game buttons and running timers
-survive a bot restart. If the controls message is gone, run `/stop_game` and then
-`/game_existing_channels`.
+survive a bot restart. If the controls are gone, for example because you restarted
+Discord, run `/controls`.

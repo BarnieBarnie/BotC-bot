@@ -15,7 +15,7 @@ Links you to another player. Everytime they move to another voice channel you mo
 Unlinks you from the player you were spectating, you no longer follow them around.
 
 /game
-Start a new game, for example "/game 10" for 10 players. This creates all channels, gives you the Storyteller role and then gives you the buttons to control the game with. The buttons only respond to you.
+Start a new game, for example "/game 10" for 10 players. This creates all channels, gives you the Storyteller role and then gives you the buttons to control the game with. Only you can see the buttons. If you lose them, for example by restarting Discord, use /controls.
 
 The game controls have the following buttons:
 - Day - Moves all players except you from the night channels to the town_square channel
@@ -23,6 +23,9 @@ The game controls have the following buttons:
 - Cancel timer - Cancels the timer if one was set, see more about timers below
 - Quit game - Quits the game (channels stay, see /delete_game_channels), cancels a running timer and removes the Storyteller role from you
 - Select time players have until vote - Select how many minutes the timer should take. If the timer reaches 0 all players from the day channels are moved to the Town Square channel. This is used to give players a certain time to talk before voting starts. This also updates the #game-chat channel every 30 seconds so players know how much time they have left.
+
+/controls
+Shows the buttons of your running game again. Older buttons stop working.
 
 /stop_game
 Stop the game. You should always try to stop the game with the "Quit game" button. But if for some reason that doesn't work you can stop the game using this command, this does not remove the Storyteller role use /st for that.
