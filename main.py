@@ -11,8 +11,8 @@ from utils import (
     check_if_user_has_story_teller_role,
     response,
     )
-from global_vars import SCRIPT_DIR, DOCUMENTATION_STRINGS
-from classes import MyClient, GameControls
+from global_vars import SCRIPT_DIR, DOCUMENTATION_STRINGS, TIMERS
+from classes import MyClient, GameControls, timer_key
 from database import Database
 from discord import app_commands
 
@@ -155,6 +155,9 @@ async def stop_game(interaction: discord.Interaction):
         database.games.pop(user_key(game_owner))
         database.save()
         await response(interaction, 'Ended your game, you can now start a new game')
+        timer = TIMERS.get(timer_key(game_owner))
+        if timer:
+            await timer.cancel()
         return
     
     await response(interaction, f'No game found for {game_owner_name}, you can freely start a new game')

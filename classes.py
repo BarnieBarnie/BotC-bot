@@ -147,6 +147,9 @@ class GameControls(discord.ui.View):
             except discord.Forbidden:
                 logger.error(f'Could not remove storyteller role from {game_owner_name} because user probably has higher privileges')
         await interaction.response.edit_message(content='Game ended', view=None, delete_after=10)
+        timer = TIMERS.get(timer_key(game_owner))
+        if timer:
+            await timer.cancel()
         logger.info(f'{game_owner_name} game ended successfully')
 
     @discord.ui.select(min_values=1, max_values=1, options=[discord.SelectOption(label=f'{i*0.5} minutes') for i in range(4,27)], placeholder='Select time players have until vote', custom_id='game_controls:timer')

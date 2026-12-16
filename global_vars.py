@@ -23,7 +23,7 @@ The game controls have the following buttons:
 - Day - Moves all players except you from the night channels to the town_square channel
 - Night - Moves all players except you from the town_square channel to the night channels, each player to their own channel.
 - Cancel timer - Cancels the timer if one was set, see more about timers below
-- Quit game - Quits the game and removes the Storyteller role from you
+- Quit game - Quits the game, cancels a running timer and removes the Storyteller role from you
 - Select time players have until vote - Select how many minutes the timer should take. If the timer reaches 0 all players from the day channels are moved to the Town Square channel. This is used to give players a certain time to talk before voting starts. This also updates the #game-chat channel every 30 seconds so players know how much time they have left.
 
 /stop_game

@@ -264,6 +264,32 @@ def test_quit_removes_game():
     assert interaction.response.edit_message.call_args.kwargs['view'] is None
 
 
+@pytest.mark.parametrize('command', ['quit button', '/stop_game'])
+def test_ending_game_cancels_timer(command):
+    guild = make_guild('Storyteller')
+    owner, player = make_member(guild, 1), make_member(guild, 2)
+    add_game(guild, owner)
+    chat = make_channel(1)
+    chat.send = AsyncMock()
+    day = MagicMock(voice_channels=[make_channel(3, [player])])
+
+    async def run():
+        timer = Timer(1, chat, day, owner, make_channel(2))
+        classes.TIMERS[timer.key] = timer
+        task = asyncio.create_task(timer.run())
+        await asyncio.sleep(0)
+        interaction = make_interaction(guild, owner)
+        if command == '/stop_game':
+            await main.stop_game.callback(interaction)
+        else:
+            await GameControls().quit.callback(interaction)
+        await task
+
+    asyncio.run(run())
+    player.move_to.assert_not_awaited()
+    assert classes.TIMERS == {}
+
+
 def test_st_creates_missing_role():
     guild = make_guild()
     user = make_member(guild, 1)
