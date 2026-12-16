@@ -330,3 +330,61 @@ def test_timer_survives_deleted_game_chat(monkeypatch):
     asyncio.run(Timer(30, chat, day, owner, make_channel(2)).run())
     chat.send.assert_awaited_once()
     player.move_to.assert_awaited_once()
+
+
+def start_timer_and_kill_bot(guild, owner, chat, day, town_square):
+    add_game(guild, owner, game_chat_channel=chat, day_category=day, town_square_channel=town_square)
+
+    async def run():
+        view = GameControls()
+        view.timer._values = ['2.0 minutes']
+        task = asyncio.create_task(view.timer.callback(make_interaction(guild, owner)))
+        await asyncio.sleep(0.01)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(run())
+    assert classes.TIMERS == {}
+
+
+@pytest.mark.parametrize('seconds_down, seconds_left', [(30, 90), (150, -30), (600, None)])
+def test_timer_resumes_after_restart(monkeypatch, seconds_down, seconds_left):
+    guild = make_guild()
+    owner, player = make_member(guild, 1), make_member(guild, 2)
+    guild.fetch_member = AsyncMock(return_value=owner)
+    chat, day, town_square = make_channel(1), make_channel(2), make_channel(3)
+    chat.send = AsyncMock()
+    day.voice_channels = [make_channel(4, [player])]
+    start_timer_and_kill_bot(guild, owner, chat, day, town_square)
+    now = classes.time.time()
+    monkeypatch.setattr(classes, 'time', SimpleNamespace(time=lambda: now + seconds_down))
+
+    async def run():
+        await classes.resume_timers(guild)
+        timer = classes.TIMERS.get(timer_key(owner))
+        if seconds_left is None:
+            assert timer is None
+            return
+        assert timer.time_to_sleep == seconds_left
+        await classes.resume_timers(guild)  # A reconnect must not start a second one
+        assert classes.TIMERS[timer_key(owner)] is timer
+        timer.time_to_sleep = min(timer.time_to_sleep, 0)
+        await timer.task
+
+    asyncio.run(run())
+    assert player.move_to.await_count == (0 if seconds_left is None else 1)
+    assert Database(guild).games['1']['timer_ends_at'] is None
+
+
+def test_cancelled_timer_does_not_resume():
+    guild = make_guild()
+    owner = make_member(guild, 1)
+    guild.fetch_member = AsyncMock(return_value=owner)
+    chat = make_channel(1)
+    chat.send = AsyncMock()
+    day, town_square = make_channel(2), make_channel(3)
+    start_timer_and_kill_bot(guild, owner, chat, day, town_square)
+    asyncio.run(Timer(60, chat, day, owner, town_square).cancel())
+    asyncio.run(classes.resume_timers(guild))
+    guild.fetch_member.assert_not_awaited()
+    assert classes.TIMERS == {}

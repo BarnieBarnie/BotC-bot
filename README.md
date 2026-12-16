@@ -34,6 +34,6 @@ uv run main.py
 3. `/game` with the day category, night category and town square channel to get the game controls
 4. *Quit game* when done, then `/delete_game_channels`
 
-See `/help` in Discord for all commands. Game buttons keep working after a bot
-restart, but a running timer is lost. If the controls message is gone, run `/stop_game` and then
+See `/help` in Discord for all commands. Game buttons and running timers
+survive a bot restart. If the controls message is gone, run `/stop_game` and then
 `/game` again.

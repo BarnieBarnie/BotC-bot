@@ -1,6 +1,7 @@
 from logger import logger
 import discord
 import asyncio
+import time
 from utils import is_owner, user_key, move_member, get_storyteller_role
 from discord import app_commands
 from database import Database
@@ -9,6 +10,17 @@ from global_vars import TIMERS
 
 def timer_key(member: discord.Member) -> tuple[int, int]:
     return member.guild.id, member.id
+
+# A timer that ended longer ago while the bot was down is dropped, players will have moved on
+MAX_TIMER_OVERDUE_SECONDS = 5 * 60
+
+def store_timer_end(member: discord.Member, ends_at: float | None) -> None:
+    """Remember when the timer of a game ends so it can be resumed after a restart, None if there is no timer"""
+    database = Database(member.guild)
+    game = database.games.get(user_key(member))
+    if game is not None:
+        game["timer_ends_at"] = ends_at
+        database.save()
 
 async def get_game_channels(interaction: discord.Interaction, *names: str) -> list | None:
     """Channels linked to the game of the user, or None after telling them which ones no longer exist"""
@@ -58,12 +70,14 @@ class Timer:
     async def cancel(self):
         self.cancelled = True
         TIMERS.pop(self.key, None)
+        store_timer_end(self.user_to_ignore, None)
         await self.notify('Timer was cancelled!', delete_after=10)
         logger.warning('Timer was cancelled!')
 
     async def finish(self):
         if self.cancelled:
             return
+        store_timer_end(self.user_to_ignore, None)
         for channel in self.day_category.voice_channels:
             if channel == self.channel_to_move_to:
                 continue
@@ -71,6 +85,33 @@ class Timer:
                 if member == self.user_to_ignore:
                     continue
                 await move_member(member, self.channel_to_move_to)
+
+async def resume_timers(guild: discord.Guild) -> None:
+    """Restart the timers that were running when the bot stopped, does nothing for timers still running"""
+    for user_id, game in Database(guild).games.items():
+        if not game.get("timer_ends_at") or (guild.id, int(user_id)) in TIMERS:
+            continue
+        try:
+            game_owner = await guild.fetch_member(int(user_id))
+        except discord.HTTPException as e:
+            logger.error(f'Could not resume timer of {user_id}, got error:\n{e}')
+            continue
+        # The game may have changed while fetching the member
+        game = Database(guild).games.get(user_id)
+        if not game or not game.get("timer_ends_at") or timer_key(game_owner) in TIMERS:
+            continue
+        seconds_left = round(game["timer_ends_at"] - time.time())
+        channels = [guild.get_channel(game[name][0]) for name in ("game_chat_channel", "day_category", "town_square_channel")]
+        if seconds_left < -MAX_TIMER_OVERDUE_SECONDS or None in channels:
+            logger.warning(f'Dropping timer of {game_owner.display_name}, it ended too long ago or a channel no longer exists')
+            store_timer_end(game_owner, None)
+            continue
+        game_chat_channel, day_category, town_square_channel = channels
+        logger.info(f'Resuming timer of {game_owner.display_name} with {seconds_left} seconds left')
+        timer = Timer(seconds_left, game_chat_channel, day_category, game_owner, town_square_channel)
+        TIMERS[timer.key] = timer
+        # The event loop only keeps weak references to tasks
+        timer.task = asyncio.create_task(timer.run())
 
 class GameControls(discord.ui.View):
     """Buttons to manage a game with
@@ -189,6 +230,7 @@ class GameControls(discord.ui.View):
         game_chat_channel, day_category, town_square_channel = channels
         timer = Timer(time_to_sleep, game_chat_channel, day_category, game_owner, town_square_channel)
         TIMERS[timer.key] = timer
+        store_timer_end(game_owner, time.time() + time_to_sleep)
         await interaction.response.send_message(f'Will return players to Town Square after {selected_value}', ephemeral=True, delete_after=10)
         # Resets the select so the same time can be picked again
         await interaction.followup.edit_message(interaction.message.id, view=GameControls())

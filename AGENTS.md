@@ -35,7 +35,8 @@ Discord accepts a request; try permission and voice changes in a real server.
 - `GameControls` is a persistent view: one instance registered in `setup_hook` handles old messages
   after a restart. Keep the `custom_id`s stable and never change items on `self`; edit messages with
   a new `GameControls()`. Ownership compares the stored `message_id` with the clicked message.
-- Timers live in memory only and are lost on restart.
+- Running timers live in `TIMERS`; the end time is also stored in the game as `timer_ends_at`, which
+  `resume_timers()` uses in `on_ready`. That event also fires on reconnects, so keep it repeatable.
 - The role names `Storyteller` and `Admin` and the channel name `game-chat` are hardcoded.
 - A permission overwrite for the bot marks a channel as made by the bot. Deleting or clearing also
   requires being its creator (`created_categories`) or having server-wide Manage Channels.

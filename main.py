@@ -12,7 +12,7 @@ from utils import (
     response,
     )
 from global_vars import SCRIPT_DIR, DOCUMENTATION_STRINGS, TIMERS
-from classes import MyClient, GameControls, timer_key
+from classes import MyClient, GameControls, timer_key, resume_timers
 from database import Database
 from discord import app_commands
 
@@ -41,6 +41,7 @@ async def on_ready():
         logger.info(f'Setting up Database for {guild.name}')
         database = Database(guild)
         database.get_dict_from_guild()
+        await resume_timers(guild)
         guild_name = guild.name
         logger.info(f"Copying commands to {guild_name}[{guild.id}]")
         client.tree.copy_global_to(guild=guild)
