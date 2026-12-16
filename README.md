@@ -31,7 +31,8 @@ uv run main.py
 
 1. `/game 10` creates the channels for 10 players, gives you the Storyteller role and shows you the
    game controls, which only you can see
-2. *Quit game* when done, then `/delete_game_channels`
+2. *Quit game* when done
+3. `/st` to see the night category again, `/delete_game_channels`, and `/st` to remove the role
 
 To play another game with the same channels, use `/game_existing_channels` instead of `/game`.
 
