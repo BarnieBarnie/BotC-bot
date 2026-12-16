@@ -299,3 +299,34 @@ def test_st_creates_missing_role():
 
 def test_help_pages_fit_in_a_message():
     assert all(len(page) <= 2000 for page in main.DOCUMENTATION_STRINGS)
+
+
+@pytest.mark.parametrize('control', ['day', 'night', 'timer'])
+def test_controls_report_deleted_channels(control):
+    guild = make_guild()
+    owner = make_member(guild, 1)
+    add_game(guild, owner, town_square_channel=make_channel(10), night_category=make_channel(20),
+             day_category=make_channel(30), game_chat_channel=make_channel(40))
+    guild.get_channel.side_effect = lambda id: None if id == 10 else make_channel(id)
+    interaction = make_interaction(guild, owner)
+
+    async def run():
+        view = GameControls()
+        view.timer._values = ['2.0 minutes']
+        await getattr(view, control).callback(interaction)
+
+    asyncio.run(run())
+    assert 'channel10' in sent_text(interaction)
+    assert classes.TIMERS == {}
+
+
+def test_timer_survives_deleted_game_chat(monkeypatch):
+    monkeypatch.setattr(classes.asyncio, 'sleep', AsyncMock())
+    guild = make_guild()
+    owner, player = make_member(guild, 1), make_member(guild, 2)
+    chat = make_channel(1)
+    chat.send = AsyncMock(side_effect=discord.NotFound(MagicMock(status=404, reason=''), 'Unknown Channel'))
+    day = MagicMock(voice_channels=[make_channel(3, [player])])
+    asyncio.run(Timer(30, chat, day, owner, make_channel(2)).run())
+    chat.send.assert_awaited_once()
+    player.move_to.assert_awaited_once()

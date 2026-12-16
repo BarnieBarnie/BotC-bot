@@ -10,6 +10,19 @@ from global_vars import TIMERS
 def timer_key(member: discord.Member) -> tuple[int, int]:
     return member.guild.id, member.id
 
+async def get_game_channels(interaction: discord.Interaction, *names: str) -> list | None:
+    """Channels linked to the game of the user, or None after telling them which ones no longer exist"""
+    game = Database(interaction.guild).games[user_key(interaction.user)]
+    channels = [interaction.guild.get_channel(game[name][0]) for name in names]
+    missing = [game[name][1] for name, channel in zip(names, channels) if channel is None]
+    if not missing:
+        return channels
+    logger.warning(f'Channels of the game of {interaction.user.display_name} no longer exist: {missing}')
+    await interaction.response.send_message(
+        f'These channels of your game no longer exist: {", ".join(missing)}. Use "Quit game" and start a new game with /game.',
+        ephemeral=True, delete_after=30)
+    return None
+
 class Timer:
     def __init__(self, time_to_sleep: int, channel_to_notify: discord.TextChannel, day_category: discord.CategoryChannel, user_to_ignore: discord.Member, channel_to_move_to: discord.VoiceChannel) -> None:
         self.time_to_sleep = time_to_sleep
@@ -20,13 +33,20 @@ class Timer:
         self.channel_to_move_to = channel_to_move_to
         self.key = timer_key(user_to_ignore)
 
+    async def notify(self, message: str, delete_after: int) -> None:
+        """Failing to notify, for example because the channel was deleted, should not stop the timer"""
+        try:
+            await self.channel_to_notify.send(content=message, delete_after=delete_after)
+        except discord.HTTPException as e:
+            logger.error(f'While trying to notify {self.channel_to_notify.name} got error:\n{e}')
+
     async def run(self):
         try:
             while self.time_to_sleep > 0 and not self.cancelled:
                 logger.debug(f'Sleeping for another second... {self.time_to_sleep} left')
                 if self.time_to_sleep % 30 == 0:
                     logger.info(f'Notifing {self.channel_to_notify.name}')
-                    await self.channel_to_notify.send(content=f'You have {self.time_to_sleep / 60:.1f} minutes before voting!', delete_after=30)
+                    await self.notify(f'You have {self.time_to_sleep / 60:.1f} minutes before voting!', delete_after=30)
                 await asyncio.sleep(1)
                 self.time_to_sleep -= 1
             await self.finish()
@@ -38,7 +58,7 @@ class Timer:
     async def cancel(self):
         self.cancelled = True
         TIMERS.pop(self.key, None)
-        await self.channel_to_notify.send(content='Timer was cancelled!', delete_after=10)
+        await self.notify('Timer was cancelled!', delete_after=10)
         logger.warning('Timer was cancelled!')
 
     async def finish(self):
@@ -71,15 +91,15 @@ class GameControls(discord.ui.View):
 
     @discord.ui.button(label='Day', style=discord.ButtonStyle.success, custom_id='game_controls:day')
     async def day(self, interaction: discord.Interaction, button: discord.ui.Button):
-        guild = interaction.guild
         game_owner = interaction.user
         logger.info(f"{game_owner.display_name} clicked Day button")
-        game = Database(guild).games[user_key(game_owner)]
+        channels = await get_game_channels(interaction, "town_square_channel", "night_category")
+        if not channels:
+            return
+        town_square_channel, night_category = channels
         moving_view = GameControls()
         moving_view.day.label = 'Moving players...'
         await interaction.response.edit_message(view=moving_view)
-        town_square_channel = guild.get_channel(game["town_square_channel"][0])
-        night_category = guild.get_channel(game["night_category"][0])
         logger.info(f'Moving players from {night_category.name} to {town_square_channel.name}')
         for channel in night_category.voice_channels:
             if channel == town_square_channel:
@@ -93,12 +113,12 @@ class GameControls(discord.ui.View):
 
     @discord.ui.button(label='Night', style=discord.ButtonStyle.gray, custom_id='game_controls:night')
     async def night(self, interaction: discord.Interaction, button: discord.ui.Button):
-        guild = interaction.guild
         game_owner = interaction.user
         logger.info(f'{game_owner.display_name} clicked Night button')
-        game = Database(guild).games[user_key(game_owner)]
-        town_square_channel = guild.get_channel(game["town_square_channel"][0])
-        night_category = guild.get_channel(game["night_category"][0])
+        channels = await get_game_channels(interaction, "town_square_channel", "night_category")
+        if not channels:
+            return
+        town_square_channel, night_category = channels
         night_channels = night_category.voice_channels
         players = [member for member in town_square_channel.members if member.id != game_owner.id]
         if len(players) > len(night_channels):
@@ -160,12 +180,14 @@ class GameControls(discord.ui.View):
             logger.warning(f'{game_owner_name} already has a running timer!')
             await interaction.response.send_message('You already have a running timer! Cancel that one first!', ephemeral=True, delete_after=10)
             return
-        guild = interaction.guild
         selected_value = select.values[0]
         logger.info(f"{game_owner_name} started a timer of {selected_value}")
         time_to_sleep = float(selected_value.replace(' minutes', '')) * 60
-        game = Database(guild).games[user_key(game_owner)]
-        timer = Timer(time_to_sleep, guild.get_channel(game["game_chat_channel"][0]), guild.get_channel(game["day_category"][0]), game_owner, guild.get_channel(game["town_square_channel"][0]))
+        channels = await get_game_channels(interaction, "game_chat_channel", "day_category", "town_square_channel")
+        if not channels:
+            return
+        game_chat_channel, day_category, town_square_channel = channels
+        timer = Timer(time_to_sleep, game_chat_channel, day_category, game_owner, town_square_channel)
         TIMERS[timer.key] = timer
         await interaction.response.send_message(f'Will return players to Town Square after {selected_value}', ephemeral=True, delete_after=10)
         # Resets the select so the same time can be picked again
