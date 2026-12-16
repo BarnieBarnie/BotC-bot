@@ -57,6 +57,7 @@ def make_interaction(guild, user, message_id=99):
     interaction.response.send_message = AsyncMock(return_value=SimpleNamespace(message_id=message_id))
     interaction.response.edit_message = AsyncMock()
     interaction.followup.edit_message = AsyncMock()
+    interaction.followup.send = AsyncMock(return_value=SimpleNamespace(id=message_id))
     return interaction
 
 
@@ -122,13 +123,86 @@ def test_guild_name_with_slash():
     assert Database(make_guild(name='a/b')).path.exists()
 
 
+def mock_channel_creation(guild):
+    """Returns the day and night category and a list of everything created"""
+    created = []
+
+    def create(name, **kwargs):
+        channel = make_channel(10 + len(created))
+        channel.name = name
+        channel.guild = guild
+        channel.delete = AsyncMock()
+        created.append(channel)
+        return channel
+
+    day, night = make_channel(10), make_channel(11)
+    for category in (day, night):
+        create(category.name)
+        created[-1] = category
+        category.guild = guild
+        category.delete = AsyncMock()
+        category.create_voice_channel = AsyncMock(side_effect=create)
+        category.create_text_channel = AsyncMock(side_effect=create)
+    guild.create_category = AsyncMock(side_effect=[day, night])
+    return day, night, created
+
+
+def test_game_creates_channels_and_starts():
+    guild = make_guild()
+    day, night, created = mock_channel_creation(guild)
+    user = make_member(guild, 1)
+    interaction = make_interaction(guild, user)
+    asyncio.run(main.game.callback(interaction, 10))
+    assert night.create_voice_channel.await_count == 10
+    user.add_roles.assert_awaited_once()
+    assert isinstance(interaction.followup.send.call_args.kwargs['view'], GameControls)
+    game = Database(guild).games['1']
+    names = {channel.id: channel.name for channel in created}
+    assert game['message_id'] == 99
+    assert game['day_category'][0] == day.id
+    assert game['night_category'][0] == night.id
+    assert names[game['game_chat_channel'][0]] == 'game-chat'
+    assert names[game['town_square_channel'][0]].startswith('Town Square')
+    assert main.STARTING_GAMES == set()
+    again = make_interaction(guild, user)
+    asyncio.run(main.game.callback(again, 10))
+    assert 'already have a running game' in sent_text(again)
+
+
+def test_game_cannot_be_started_twice_while_creating():
+    guild = make_guild()
+    mock_channel_creation(guild)
+    user = make_member(guild, 1)
+    second = make_interaction(guild, user)
+
+    async def yield_to_second(role):
+        await asyncio.sleep(0)
+
+    user.add_roles.side_effect = yield_to_second
+
+    async def run():
+        await asyncio.gather(main.game.callback(make_interaction(guild, user), 3), main.game.callback(second, 3))
+
+    asyncio.run(run())
+    assert 'already have a running game' in sent_text(second)
+    assert guild.create_category.await_count == 2
+
+
+def test_failed_creation_is_cleaned_up():
+    guild = make_guild()
+    _, night, created = mock_channel_creation(guild)
+    night.create_voice_channel.side_effect = discord.HTTPException(MagicMock(status=400, reason=''), 'Maximum number of server channels reached')
+    interaction = make_interaction(guild, make_member(guild, 1))
+    asyncio.run(main.game.callback(interaction, 3))
+    assert all(channel.delete.await_count == 1 for channel in created)
+    assert 'Maximum number' in interaction.followup.send.call_args.args[0]
+    assert Database(guild).games == {}
+    assert main.STARTING_GAMES == set()
+
+
 def test_create_game_channels_without_roles():
     guild = make_guild()
-    day, night = MagicMock(id=10, guild=guild), MagicMock(id=11, guild=guild)
-    for category in (day, night):
-        category.create_voice_channel = AsyncMock()
-        category.create_text_channel = AsyncMock()
-    guild.create_category = AsyncMock(side_effect=[day, night])
+    day, night, _ = mock_channel_creation(guild)
     asyncio.run(main.create_game_channels.callback(make_interaction(guild, make_member(guild, 1)), 5))
     assert night.create_voice_channel.await_count == 5
     for call in guild.create_category.await_args_list:
@@ -165,7 +239,7 @@ def test_storyteller_can_clear_chat_of_own_game():
 def test_game_needs_game_chat_channel():
     guild = make_guild('Storyteller')
     interaction = make_interaction(guild, make_member(guild, 1))
-    asyncio.run(main.game.callback(interaction, MagicMock(text_channels=[]), MagicMock(), make_channel(3)))
+    asyncio.run(main.game_existing_channels.callback(interaction, MagicMock(text_channels=[]), MagicMock(), make_channel(3)))
     assert 'game-chat' in sent_text(interaction)
     assert Database(guild).games == {}
 
@@ -177,7 +251,7 @@ def test_game_is_kept_after_rename_and_restart():
     day, night = make_channel(1), make_channel(2)
     day.text_channels = [chat]
     user = make_member(guild, 1)
-    asyncio.run(main.game.callback(make_interaction(guild, user), day, night, make_channel(3)))
+    asyncio.run(main.game_existing_channels.callback(make_interaction(guild, user), day, night, make_channel(3)))
     user.display_name = 'renamed'
 
     async def click(clicker, message_id=99):

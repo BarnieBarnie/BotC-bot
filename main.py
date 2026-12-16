@@ -1,8 +1,9 @@
+from typing import NamedTuple
+
 import discord
 from logger import logger
 from utils import (
     load_token_from_file, 
-    dict_to_str, 
     pick_random_channel_names, 
     get_or_create_storyteller_role,
     get_bot_target,
@@ -18,6 +19,16 @@ from discord import app_commands
 
 TOKEN_PATH = SCRIPT_DIR / 'token.txt'
 
+# Users whose channels are being created, so they cannot start a second game meanwhile
+STARTING_GAMES: set[tuple[int, int]] = set()
+
+class GameChannels(NamedTuple):
+    """Channels linked to a game, the field names are the keys in the database"""
+    day_category: discord.CategoryChannel
+    night_category: discord.CategoryChannel
+    game_chat_channel: discord.TextChannel
+    town_square_channel: discord.VoiceChannel
+
 intents = discord.Intents.default()
 client = MyClient(intents=intents)
 
@@ -32,6 +43,90 @@ def may_manage_category(user: discord.Member, category: discord.CategoryChannel 
     if user.guild_permissions.manage_channels:
         return True
     return category is not None and Database(user.guild).created_categories.get(str(category.id)) == user.id
+
+async def give_storyteller_role(interaction: discord.Interaction) -> discord.Role | None:
+    """Give the user the Storyteller role, or None after telling them it failed"""
+    user = interaction.user
+    try:
+        storyteller_role = await get_or_create_storyteller_role(interaction.guild)
+        if not check_if_user_has_story_teller_role(interaction):
+            logger.info(f'Attempting to add storyteller role to {user.display_name}')
+            await user.add_roles(storyteller_role)
+            logger.info(f'Successfully added storyteller role to {user.display_name}')
+        return storyteller_role
+    except discord.Forbidden:
+        logger.error(f'Could not add storyteller role to {user.display_name} because of lacking permissions, add role manually')
+        await response(interaction, f'Could not add Storyteller role to {user.display_name}, probably because my role is below the Storyteller role. Please add manually and try again')
+        return None
+
+async def has_running_game(interaction: discord.Interaction) -> bool:
+    """Whether the user has a game or is starting one, tells them if so"""
+    user = interaction.user
+    if user_key(user) not in Database(interaction.guild).games and timer_key(user) not in STARTING_GAMES:
+        return False
+    logger.warning(f'{user.display_name} already has a running game')
+    await response(interaction, 'You already have a running game, first quit the other game')
+    return True
+
+def save_game(user: discord.Member, message_id: int, channels: GameChannels) -> None:
+    database = Database(user.guild)
+    database.games[user_key(user)] = {
+        "message_id": message_id,
+        **{name: [channel.id, channel.name] for name, channel in channels._asdict().items()}
+        }
+    database.save()
+
+async def create_channels(user: discord.Member, amount_of_players: int, storyteller_role: discord.Role) -> GameChannels:
+    """Create all channels for a game, if one fails the ones already made are deleted again"""
+    guild = user.guild
+    manage_channels = discord.PermissionOverwrite(view_channel=True, manage_channels=True)
+    day_overwrites = {get_bot_target(guild): manage_channels}
+    night_overwrites = {
+        guild.default_role: discord.PermissionOverwrite(view_channel=False),
+        storyteller_role: manage_channels,
+        get_bot_target(guild): manage_channels,
+    }
+    # Optional, members with the Administrator permission see all channels anyway
+    admin_role = discord.utils.get(guild.roles, name='Admin')
+    if admin_role:
+        night_overwrites[admin_role] = manage_channels
+
+    created = []
+    try:
+        day_category = await guild.create_category(f"{user.display_name}'s Game", overwrites=day_overwrites)
+        created.append(day_category)
+        remember_creator(day_category, user)
+        for channel_name in pick_random_channel_names(10):
+            created.append(await day_category.create_voice_channel(channel_name, overwrites=day_overwrites))
+        town_square_channel = await day_category.create_voice_channel(f"Town Square ({user.display_name}'s game)", overwrites=day_overwrites)
+        created.append(town_square_channel)
+        game_chat_channel = await day_category.create_text_channel('game-chat', overwrites=day_overwrites)
+        created.append(game_chat_channel)
+
+        night_category = await guild.create_category(f"{user.display_name}'s Night", overwrites=night_overwrites)
+        created.append(night_category)
+        remember_creator(night_category, user)
+        for channel_name in pick_random_channel_names(amount_of_players):
+            created.append(await night_category.create_voice_channel(channel_name, overwrites=night_overwrites))
+    except discord.HTTPException:
+        logger.error(f'Creating channels for {user.display_name} failed, deleting the {len(created)} already created')
+        for channel in reversed(created):
+            try:
+                await channel.delete()
+            except discord.HTTPException as e:
+                logger.error(f'Could not delete {channel.name}, got error:\n{e}')
+        raise
+    logger.info(f"Created {len(created)} categories and channels on {guild.name} for {user.display_name}'s game")
+    return GameChannels(day_category, night_category, game_chat_channel, town_square_channel)
+
+async def create_channels_or_report(interaction: discord.Interaction, amount_of_players: int, storyteller_role: discord.Role) -> GameChannels | None:
+    """Create the channels, or None after telling the user it failed. Needs an interaction already responded to"""
+    try:
+        return await create_channels(interaction.user, amount_of_players, storyteller_role)
+    except discord.HTTPException as e:
+        logger.error(f'Could not create game channels, got error:\n{e}')
+        await interaction.followup.send(f'Could not create the channels: {e.text or e}', ephemeral=True)
+        return None
 
 @client.event
 async def on_ready():
@@ -104,15 +199,34 @@ async def stop_spectate(interaction: discord.Interaction):
     await response(interaction, 'You are not spectating anyone!')
 
 @client.tree.command()
-async def game(interaction: discord.Interaction, day_category: discord.CategoryChannel, night_category: discord.CategoryChannel, town_square_channel: discord.VoiceChannel):
-    """Gives storyteller buttons to manage the game with"""
-    guild = interaction.guild
+async def game(interaction: discord.Interaction, amount_of_players: app_commands.Range[int, 1, 50]):
+    """Creates channels for a new game and starts it, gives you buttons to manage the game with"""
     user = interaction.user
-    game_owner = user.display_name
-    logger.info(f'{game_owner} called /game "{day_category.name}" "{night_category.name}" "{town_square_channel.name}"')
-    if user_key(user) in Database(guild).games:
-        await response(interaction, 'You already have a running game, first quit the other game')
-        logger.warning(f'{game_owner} already has a running game')
+    logger.info(f'{user.display_name} called /game {amount_of_players}')
+    if await has_running_game(interaction):
+        return
+
+    STARTING_GAMES.add(timer_key(user))
+    try:
+        storyteller_role = await give_storyteller_role(interaction)
+        if not storyteller_role:
+            return
+        # Creating takes longer than the 3 seconds Discord waits for a response
+        await response(interaction, f'Creating channels for {amount_of_players} players, the game controls will appear here when done...')
+        channels = await create_channels_or_report(interaction, amount_of_players, storyteller_role)
+        if not channels:
+            return
+        message = await interaction.followup.send(f"Game commands for {user.display_name}'s game", view=GameControls(), wait=True)
+        save_game(user, message.id, channels)
+    finally:
+        STARTING_GAMES.discard(timer_key(user))
+
+@client.tree.command()
+async def game_existing_channels(interaction: discord.Interaction, day_category: discord.CategoryChannel, night_category: discord.CategoryChannel, town_square_channel: discord.VoiceChannel):
+    """Starts a game using channels that already exist, gives you buttons to manage the game with"""
+    user = interaction.user
+    logger.info(f'{user.display_name} called /game_existing_channels "{day_category.name}" "{night_category.name}" "{town_square_channel.name}"')
+    if await has_running_game(interaction):
         return
 
     game_chat_channel = discord.utils.get(day_category.text_channels, name='game-chat')
@@ -121,28 +235,10 @@ async def game(interaction: discord.Interaction, day_category: discord.CategoryC
         logger.warning(f'No game-chat channel in {day_category.name}')
         return
 
-    try:
-        storyteller_role = await get_or_create_storyteller_role(guild)
-        if not check_if_user_has_story_teller_role(interaction):
-            logger.info(f'Attempting to add storyteller role to {game_owner}')
-            await user.add_roles(storyteller_role)
-            logger.info(f'Successfully added storyteller role to {game_owner}')
-    except discord.Forbidden:
-        logger.error(f'Could not add storyteller role to {game_owner} because of lacking permissions, add role manually')
-        await response(interaction, f'Could not add Storyteller role to {game_owner}, probably because my role is below the Storyteller role. Please add manually and try again')
+    if not await give_storyteller_role(interaction):
         return
-
-    callback = await interaction.response.send_message(f"Game commands for {game_owner}'s game", view=GameControls())
-    # Loaded only now, other handlers may have saved during the awaits above
-    database = Database(guild)
-    database.games[user_key(user)] = {
-        "message_id": callback.message_id,
-        "day_category": [day_category.id, day_category.name],
-        "night_category": [night_category.id, night_category.name],
-        "game_chat_channel": [game_chat_channel.id, game_chat_channel.name],
-        "town_square_channel": [town_square_channel.id, town_square_channel.name]
-        }
-    database.save()
+    callback = await interaction.response.send_message(f"Game commands for {user.display_name}'s game", view=GameControls())
+    save_game(user, callback.message_id, GameChannels(day_category, night_category, game_chat_channel, town_square_channel))
 
 @client.tree.command()
 async def stop_game(interaction: discord.Interaction):
@@ -165,71 +261,19 @@ async def stop_game(interaction: discord.Interaction):
 
 @client.tree.command()
 async def create_game_channels(interaction: discord.Interaction, amount_of_players: app_commands.Range[int, 1, 50]):
-    """Creates channels for a new game"""
-    command_caller = interaction.user.display_name
-    logger.info(f'{command_caller} called /create_game_channels {amount_of_players}')
-
-    guild = interaction.guild
+    """Creates channels for a game without starting it"""
+    logger.info(f'{interaction.user.display_name} called /create_game_channels {amount_of_players}')
     try:
-        storyteller_role = await get_or_create_storyteller_role(guild)
+        storyteller_role = await get_or_create_storyteller_role(interaction.guild)
     except discord.Forbidden:
         logger.error('Could not create the Storyteller role because of lacking permissions')
         await response(interaction, 'I am not allowed to create the Storyteller role, please add it manually and try again')
         return
 
-    night_category_name = f"{command_caller}'s Night"
-    random_night_channel_names = pick_random_channel_names(amount_of_players)
-    logger.debug(f'Picked the following random night channel names:\n{random_night_channel_names}')
-
-    day_category_name = f"{command_caller}'s Game"
-    random_day_channel_names = pick_random_channel_names(10)
-    logger.debug(f'Picked the following random day channel names:\n{random_day_channel_names}')
-
-    town_square_name = f"Town Square ({command_caller}'s game)"
-    random_day_channel_names.append(town_square_name)
-
-    channels_to_be_created = {
-        day_category_name: random_day_channel_names,
-        night_category_name: random_night_channel_names
-
-    }
-
-    response_message = f"""These channels will be created:
-{dict_to_str(channels_to_be_created)}
-"""
-    logger.debug(response_message)
-    await response(interaction, response_message)
-
-    manage_channels = discord.PermissionOverwrite(view_channel=True, manage_channels=True)
-    overwrites = {get_bot_target(guild): manage_channels}
-
-    day_category = await guild.create_category(day_category_name, overwrites=overwrites)
-    remember_creator(day_category, interaction.user)
-    logger.info(f"Created {day_category_name} on {guild.name} for {command_caller}'s game")
-
-    for channel_name in random_day_channel_names:
-        await day_category.create_voice_channel(channel_name, overwrites=overwrites)
-        logger.info(f"Created {channel_name} in {day_category_name}")
-    await day_category.create_text_channel('game-chat', overwrites=overwrites)
-    logger.info(f'Created "game-chat" in {day_category_name}')
-
-    overwrites = {
-        guild.default_role: discord.PermissionOverwrite(view_channel=False),
-        storyteller_role: manage_channels,
-        get_bot_target(guild): manage_channels,
-    }
-    # Optional, members with the Administrator permission see all channels anyway
-    admin_role = discord.utils.get(guild.roles, name='Admin')
-    if admin_role:
-        overwrites[admin_role] = manage_channels
-
-    night_category = await guild.create_category(night_category_name, overwrites=overwrites)
-    remember_creator(night_category, interaction.user)
-    logger.info(f"Created {night_category_name} on {guild.name} for {command_caller}'s game")
-
-    for channel_name in random_night_channel_names:
-        await night_category.create_voice_channel(channel_name, overwrites=overwrites)
-        logger.info(f"Created {channel_name} in {night_category_name}")
+    await response(interaction, f'Creating channels for {amount_of_players} players...')
+    channels = await create_channels_or_report(interaction, amount_of_players, storyteller_role)
+    if channels:
+        await interaction.followup.send(f'Created {channels.day_category.name} and {channels.night_category.name}', ephemeral=True)
 
 @client.tree.command()
 async def delete_game_channels(interaction: discord.Interaction, day_category: discord.CategoryChannel, night_category: discord.CategoryChannel):

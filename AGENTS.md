@@ -40,6 +40,8 @@ Discord accepts a request; try permission and voice changes in a real server.
 - The role names `Storyteller` and `Admin` and the channel name `game-chat` are hardcoded.
 - A permission overwrite for the bot marks a channel as made by the bot. Deleting or clearing also
   requires being its creator (`created_categories`) or having server-wide Manage Channels.
+- `/game` creates channels and starts the game; `GameChannels` field names are the keys stored in the
+  database. Creating channels is slow, so respond first and use followups.
 - An interaction accepts one initial response; use `interaction.followup` after that.
 - When changing a command, update the `/help` text in `global_vars.py`. Each page must stay under
   Discord's 2000 character limit (page 1 is at about 1800).

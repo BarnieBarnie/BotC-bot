@@ -29,11 +29,12 @@ uv run main.py
 
 ## Playing
 
-1. `/st` to get the Storyteller role
-2. `/create_game_channels` with the number of players
-3. `/game` with the day category, night category and town square channel to get the game controls
-4. *Quit game* when done, then `/delete_game_channels`
+1. `/game 10` creates the channels for 10 players, gives you the Storyteller role and posts the game
+   controls
+2. *Quit game* when done, then `/delete_game_channels`
+
+To play another game with the same channels, use `/game_existing_channels` instead of `/game`.
 
 See `/help` in Discord for all commands. Game buttons and running timers
 survive a bot restart. If the controls message is gone, run `/stop_game` and then
-`/game` again.
+`/game_existing_channels`.

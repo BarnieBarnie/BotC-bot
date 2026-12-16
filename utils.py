@@ -46,14 +46,6 @@ def pick_random_channel_names(amount_of_rooms: int) -> list[str]:
     
     return random_rooms
 
-def dict_to_str(dict: dict) -> str:
-    string = ''
-    for key,values in dict.items():
-        string += f'- {key}\n'
-        for value in values:
-            string += f'  - {value}\n'
-    return string
-
 def get_storyteller_role(guild: discord.Guild) -> discord.Role | None:
     return discord.utils.get(guild.roles, name='Storyteller')
 
