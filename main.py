@@ -4,7 +4,10 @@ from utils import (
     load_token_from_file, 
     dict_to_str, 
     pick_random_channel_names, 
-    get_storyteller_role, 
+    get_or_create_storyteller_role,
+    get_bot_target,
+    move_member,
+    user_key,
     check_if_user_has_story_teller_role,
     response,
     )
@@ -14,11 +17,21 @@ from database import Database
 from discord import app_commands
 
 TOKEN_PATH = SCRIPT_DIR / 'token.txt'
-TOKEN = load_token_from_file(TOKEN_PATH)
 
 intents = discord.Intents.default()
 client = MyClient(intents=intents)
 
+
+def remember_creator(category: discord.CategoryChannel, user: discord.Member) -> None:
+    database = Database(category.guild)
+    database.created_categories[str(category.id)] = user.id
+    database.save()
+
+def may_manage_category(user: discord.Member, category: discord.CategoryChannel | None) -> bool:
+    """Whether the bot made this category for the user, or the user can manage channels in the whole server"""
+    if user.guild_permissions.manage_channels:
+        return True
+    return category is not None and Database(user.guild).created_categories.get(str(category.id)) == user.id
 
 @client.event
 async def on_ready():
@@ -35,27 +48,15 @@ async def on_ready():
 
 @client.event
 async def on_voice_state_update(member: discord.Member, before: discord.VoiceState, after: discord.VoiceState):
-    database = Database(member.guild)
-    if not after.channel:
+    # Also fires for muting, deafening and streaming
+    if not after.channel or before.channel == after.channel:
         return
-    if member.display_name in database.linked_players:
-        spectators = database.linked_players[member.display_name]
-        for spectator_name in spectators:
-            if before.channel:
-                for channel_member in before.channel.members:
-                    if channel_member.display_name == spectator_name:
-                        logger.info(f"{spectator_name} was in same channel as {member.display_name} moving {spectator_name} to {after.channel.name}")
-                        try:
-                            await member.move_to(after.channel)
-                        except Exception as e:
-                            logger.error(f'While trying to move {member.display_name} to {after.channel.name} got error:\n{e}')
-                        return
-            logger.info(f"{spectator_name} was not in same channel as {member.display_name} moving {spectator_name} to {after.channel.name}")
-            spectator = member.guild.get_member_named(spectator_name)
-            try:
-                await spectator.move_to(after.channel)
-            except Exception as e:
-                logger.error(f'While trying to move {spectator_name} to {after.channel.name} got error:\n{e}')
+    for spectator_id in Database(member.guild).linked_players.get(user_key(member), []):
+        spectator = member.guild.get_member(spectator_id)
+        if not spectator or not spectator.voice or spectator.voice.channel == after.channel:
+            continue
+        logger.info(f"{spectator.display_name} is spectating {member.display_name}, moving to {after.channel.name}")
+        await move_member(spectator, after.channel)
 
 @client.tree.command()
 async def spectate(interaction: discord.Interaction, user_to_spectate: discord.Member):
@@ -64,30 +65,23 @@ async def spectate(interaction: discord.Interaction, user_to_spectate: discord.M
     user = interaction.user
     user_to_spectate_name = user_to_spectate.display_name
     logger.info(f"{user.display_name} called /spectate {user_to_spectate_name}")
-    if user.display_name == user_to_spectate_name:
-        logger.error(f"{user.display_name} tried to spectate him or herself!")
-        await response(interaction, f'You cannot spectate yourself!')
+    if user.id == user_to_spectate.id:
+        logger.error(f"{user.display_name} tried to spectate themselves!")
+        await response(interaction, 'You cannot spectate yourself!')
         return
 
-    if user.display_name in database.linked_players and user_to_spectate_name in database.linked_players[user.display_name]:
+    if user_to_spectate.id in database.linked_players.get(user_key(user), []):
         logger.error(f'Infinite spectate loop detected, {user_to_spectate_name} is spectating {user.display_name} so {user.display_name} cannot spectate {user_to_spectate_name} aswell')
         await response(interaction, f'{user_to_spectate_name} is spectating you, you cannot spectate eachother at the same time, ask {user_to_spectate_name} to call /stop_spectate')
         return
 
-    for spectated, spectators in database.linked_players.items():
-        for spectator in spectators:
-            if spectator == user.display_name:
-                logger.warning(f"{user.display_name} is already spectating {spectated}")
-                await response(interaction, f'You are already spectating {spectated}! First unlink from {spectated}!')
-                return
-            
-    if user_to_spectate_name in database.linked_players:
-        database.linked_players[user_to_spectate_name].append(user.display_name)
-        database.save()
-        await response(interaction, f'You are now spectating {user_to_spectate_name}, you will follow them around until you run /stop_spectate')
-        return
+    for spectated_id, spectators in database.linked_players.items():
+        if user.id in spectators:
+            logger.warning(f"{user.display_name} is already spectating {spectated_id}")
+            await response(interaction, f'You are already spectating <@{spectated_id}>! First unlink using /stop_spectate!')
+            return
 
-    database.linked_players[user_to_spectate_name] = [user.display_name]
+    database.linked_players.setdefault(user_key(user_to_spectate), []).append(user.id)
     database.save()
     logger.info(f'{user.display_name} is now spectating {user_to_spectate_name}')
     await response(interaction, f'You are now spectating {user_to_spectate_name}, you will follow them around until you run /stop_spectate')
@@ -96,65 +90,58 @@ async def spectate(interaction: discord.Interaction, user_to_spectate: discord.M
 async def stop_spectate(interaction: discord.Interaction):
     """Unlink yourself from other members, you no longer move where they move"""
     database = Database(interaction.guild)
-    user_display_name = interaction.user.display_name
-    logger.info(f'{user_display_name} called /stop_spectate')
-    found = False
-    for spectated, spectators in database.linked_players.items():
-        for spectator in spectators:
-            if spectator == user_display_name:
-                spectators.pop(spectators.index(user_display_name))
-                found = True
-                database.save()
-                await response(interaction, f'You are no longer spectating {spectated}')
-                logger.info(f'Unlinked {user_display_name} from {spectated}')
-    if not found:
-        await response(interaction, f'You are not spectating anyone!')
-        logger.warning(f'{user_display_name} was not spectating anyone')
+    user = interaction.user
+    logger.info(f'{user.display_name} called /stop_spectate')
+    for spectated_id, spectators in database.linked_players.items():
+        if user.id in spectators:
+            spectators.remove(user.id)
+            database.save()
+            logger.info(f'Unlinked {user.display_name} from {spectated_id}')
+            await response(interaction, f'You are no longer spectating <@{spectated_id}>')
+            return
+    logger.warning(f'{user.display_name} was not spectating anyone')
+    await response(interaction, 'You are not spectating anyone!')
 
 @client.tree.command()
 async def game(interaction: discord.Interaction, day_category: discord.CategoryChannel, night_category: discord.CategoryChannel, town_square_channel: discord.VoiceChannel):
     """Gives storyteller buttons to manage the game with"""
     guild = interaction.guild
-    database = Database(guild)
     user = interaction.user
     game_owner = user.display_name
     logger.info(f'{game_owner} called /game "{day_category.name}" "{night_category.name}" "{town_square_channel.name}"')
-    if game_owner in database.games:
-        await response(interaction, f'You already have a running game, first quit the other game')
+    if user_key(user) in Database(guild).games:
+        await response(interaction, 'You already have a running game, first quit the other game')
         logger.warning(f'{game_owner} already has a running game')
         return
-    
-    view = GameControls(timeout=None)
+
     game_chat_channel = discord.utils.get(day_category.text_channels, name='game-chat')
-    database.games[game_owner] = {
-        "view_id": view.id, 
-        "day_category": [day_category.id, day_category.name], 
-        "night_category": [night_category.id, night_category.name], 
-        "game_chat_channel": [game_chat_channel.id, game_chat_channel.name],
-        "town_square_channel": [town_square_channel.id, town_square_channel.name]
-        }
-    storyteller_role = get_storyteller_role(guild)
+    if not game_chat_channel:
+        await response(interaction, f'{day_category.name} has no text channel named "game-chat", add one and try again')
+        logger.warning(f'No game-chat channel in {day_category.name}')
+        return
 
-    if not storyteller_role:
-        logger.warning(f"No Storryteller role found! Adding now...")
-        storyteller_role = await guild.create_role(name='Storyteller')
-    
-    database.storyteller_role_id = storyteller_role.id
-    user_has_story_teller_role = check_if_user_has_story_teller_role(interaction)
-
-    if not user_has_story_teller_role:
-        try:
+    try:
+        storyteller_role = await get_or_create_storyteller_role(guild)
+        if not check_if_user_has_story_teller_role(interaction):
             logger.info(f'Attempting to add storyteller role to {game_owner}')
             await user.add_roles(storyteller_role)
             logger.info(f'Successfully added storyteller role to {game_owner}')
-        except discord.errors.Forbidden:
-            logger.error(f'Could not add storyteller role to {game_owner} because of lacking permissions, add role manually')
-            await response(interaction, f'Could not add Storyteller role to {game_owner}, probably because the user has a higher tier role. Please add manually and try again')
-            database.games.pop(game_owner)
-            return
-        
+    except discord.Forbidden:
+        logger.error(f'Could not add storyteller role to {game_owner} because of lacking permissions, add role manually')
+        await response(interaction, f'Could not add Storyteller role to {game_owner}, probably because my role is below the Storyteller role. Please add manually and try again')
+        return
+
+    callback = await interaction.response.send_message(f"Game commands for {game_owner}'s game", view=GameControls())
+    # Loaded only now, other handlers may have saved during the awaits above
+    database = Database(guild)
+    database.games[user_key(user)] = {
+        "message_id": callback.message_id,
+        "day_category": [day_category.id, day_category.name],
+        "night_category": [night_category.id, night_category.name],
+        "game_chat_channel": [game_chat_channel.id, game_chat_channel.name],
+        "town_square_channel": [town_square_channel.id, town_square_channel.name]
+        }
     database.save()
-    await interaction.response.send_message(f"Game commands for {game_owner}'s game", view=view)
 
 @client.tree.command()
 async def stop_game(interaction: discord.Interaction):
@@ -164,19 +151,27 @@ async def stop_game(interaction: discord.Interaction):
     game_owner_name = game_owner.display_name
     logger.info(f'{game_owner_name} called /stop_game')
 
-    if game_owner_name in database.games:
-        database.games.pop(game_owner_name)
-        await response(interaction, f'Ended your game, you can now start a new game')
+    if user_key(game_owner) in database.games:
+        database.games.pop(user_key(game_owner))
         database.save()
+        await response(interaction, 'Ended your game, you can now start a new game')
         return
     
     await response(interaction, f'No game found for {game_owner_name}, you can freely start a new game')
 
 @client.tree.command()
-async def create_game_channels(interaction: discord.Interaction, amount_of_players: int):
+async def create_game_channels(interaction: discord.Interaction, amount_of_players: app_commands.Range[int, 1, 50]):
     """Creates channels for a new game"""
     command_caller = interaction.user.display_name
     logger.info(f'{command_caller} called /create_game_channels {amount_of_players}')
+
+    guild = interaction.guild
+    try:
+        storyteller_role = await get_or_create_storyteller_role(guild)
+    except discord.Forbidden:
+        logger.error('Could not create the Storyteller role because of lacking permissions')
+        await response(interaction, 'I am not allowed to create the Storyteller role, please add it manually and try again')
+        return
 
     night_category_name = f"{command_caller}'s Night"
     random_night_channel_names = pick_random_channel_names(amount_of_players)
@@ -201,11 +196,11 @@ async def create_game_channels(interaction: discord.Interaction, amount_of_playe
     logger.debug(response_message)
     await response(interaction, response_message)
 
-    guild = interaction.guild
-
-    overwrites = {discord.utils.get(guild.roles, name='BotC-bot'): discord.PermissionOverwrite(view_channel=True, manage_channels=True)}
+    manage_channels = discord.PermissionOverwrite(view_channel=True, manage_channels=True)
+    overwrites = {get_bot_target(guild): manage_channels}
 
     day_category = await guild.create_category(day_category_name, overwrites=overwrites)
+    remember_creator(day_category, interaction.user)
     logger.info(f"Created {day_category_name} on {guild.name} for {command_caller}'s game")
 
     for channel_name in random_day_channel_names:
@@ -214,15 +209,18 @@ async def create_game_channels(interaction: discord.Interaction, amount_of_playe
     await day_category.create_text_channel('game-chat', overwrites=overwrites)
     logger.info(f'Created "game-chat" in {day_category_name}')
 
-
     overwrites = {
-    guild.default_role: discord.PermissionOverwrite(view_channel=False),
-    discord.utils.get(guild.roles, name='Storyteller'): discord.PermissionOverwrite(view_channel=True, manage_channels=True),
-    discord.utils.get(guild.roles, name='BotC-bot'): discord.PermissionOverwrite(view_channel=True, manage_channels=True),
-    discord.utils.get(guild.roles, name='Admin'): discord.PermissionOverwrite(view_channel=True, manage_channels=True)
+        guild.default_role: discord.PermissionOverwrite(view_channel=False),
+        storyteller_role: manage_channels,
+        get_bot_target(guild): manage_channels,
     }
+    # Optional, members with the Administrator permission see all channels anyway
+    admin_role = discord.utils.get(guild.roles, name='Admin')
+    if admin_role:
+        overwrites[admin_role] = manage_channels
 
     night_category = await guild.create_category(night_category_name, overwrites=overwrites)
+    remember_creator(night_category, interaction.user)
     logger.info(f"Created {night_category_name} on {guild.name} for {command_caller}'s game")
 
     for channel_name in random_night_channel_names:
@@ -232,32 +230,19 @@ async def create_game_channels(interaction: discord.Interaction, amount_of_playe
 @client.tree.command()
 async def delete_game_channels(interaction: discord.Interaction, day_category: discord.CategoryChannel, night_category: discord.CategoryChannel):
     """Deletes game channels from a closed game"""
-    day_category_overwrites = day_category.overwrites
-    night_category_overwrites = night_category.overwrites
-    logger.info(f'{interaction.user.display_name} called /delete_game_channels "{day_category.name}" "{night_category.name}"')
+    user = interaction.user
+    logger.info(f'{user.display_name} called /delete_game_channels "{day_category.name}" "{night_category.name}"')
 
-    allowed_to_delete_day = False
-    for role in day_category_overwrites:
-        if role.name == 'BotC-bot':
-            allowed_to_delete_day = True
-            break
+    for category in [day_category, night_category]:
+        if get_bot_target(interaction.guild) not in category.overwrites:
+            await response(interaction, f'The category {category.name} was not made by this bot, will not delete anything.')
+            logger.warning(f'The category {category.name} was not made by this bot, will not delete anything')
+            return
+        if not may_manage_category(user, category):
+            await response(interaction, f'The category {category.name} was not made for you, only its creator or someone who can manage channels can delete it.')
+            logger.warning(f'{user.display_name} is not allowed to delete {category.name}')
+            return
 
-    if not allowed_to_delete_day:
-        await response(interaction, f'The category {day_category.name} was not made by this bot, will not delete anything.')
-        logger.warning(f'The category {day_category.name} was not made by this bot, will not delete anything')
-        return
-    
-    allowed_to_delete_night = False
-    for role in night_category_overwrites:
-        if role.name == 'BotC-bot':
-            allowed_to_delete_night = True
-            break
-
-    if not allowed_to_delete_night:
-        await response(interaction, f'The category {night_category.name} was not made by this bot, will not delete anything.')
-        logger.warning(f'The category {night_category.name} was not made by this bot, will not delete anything')
-        return
-    
     await response(interaction, f"Deleting all channels in {day_category.name} and {night_category.name}...")
     logger.info(f"Deleting all channels in {day_category.name} and {night_category.name}...")
     for category in [day_category, night_category]:
@@ -270,18 +255,19 @@ async def delete_game_channels(interaction: discord.Interaction, day_category: d
 @client.tree.command()
 async def clear_channel(interaction: discord.Interaction, channel: discord.TextChannel):
     """Clears all messages from the channel"""
-    channel_overwrites = channel.overwrites
-    allowed_to_clear_channel = False
-    logger.info(f'{interaction.user.display_name} called /clean_channel "{channel.name}"')
+    user = interaction.user
+    logger.info(f'{user.display_name} called /clear_channel "{channel.name}"')
 
-    for role in channel_overwrites:
-        if role.name == 'BotC-bot':
-            allowed_to_clear_channel = True
-            break
-
-    if not allowed_to_clear_channel:
+    if get_bot_target(interaction.guild) not in channel.overwrites:
         await response(interaction, f'Channel {channel.name} was not created by this bot, will not clear this channel')
         logger.warning(f'Channel {channel.name} was not created by this bot, will not clear this channel')
+        return
+
+    running_game = Database(interaction.guild).games.get(user_key(user))
+    is_own_game_chat = running_game is not None and running_game["game_chat_channel"][0] == channel.id
+    if not is_own_game_chat and not may_manage_category(user, channel.category):
+        await response(interaction, f'Only the creator of {channel.name}, the storyteller using it or someone who can manage channels can clear it.')
+        logger.warning(f'{user.display_name} is not allowed to clear {channel.name}')
         return
 
     await response(interaction, f"Purging {channel.name}...")
@@ -293,32 +279,19 @@ async def st(interaction: discord.Interaction):
     """Gives you the Storyteller role or removes it if you already have it"""
     user = interaction.user
     logger.info(f'{user.display_name} called /st')
-    guild = interaction.guild
-    database = Database(guild)
-    storyteller_role_id = database.storyteller_role_id
-    if storyteller_role_id:
-        storyteller_role = guild.get_role(storyteller_role_id)
-    else:
-        storyteller_role = get_storyteller_role(guild)
-    user_has_story_teller_role = check_if_user_has_story_teller_role(interaction)
-    if user_has_story_teller_role:
-        await response(interaction, "You already had the Storyteller role, removing role now")
-        try:
-            logger.info(f'User {user.display_name} already has the Storryteller role, removing it now')
-            await user.remove_roles(storyteller_role)
-            logger.info(f'Successfully removed storyteller role from {user.display_name}')
-        except discord.Forbidden:
-            await response(interaction, 'Bot is not allowed to remove Storyteller role from you, ask a moderator')
-            logger.error(f'Could not remove Storyteller role from {user.display_name} due to lack of authorization')
-        return
     try:
-        logger.info(f'Giving Storyteller role to {user.display_name}')
-        await user.add_roles(storyteller_role)
-        logger.info(f'Successfully added Storyteller role to {user.display_name}')
-        await response(interaction, 'Successfully gave you Storyteller role')
+        storyteller_role = await get_or_create_storyteller_role(interaction.guild)
+        if check_if_user_has_story_teller_role(interaction):
+            await user.remove_roles(storyteller_role)
+            logger.info(f'Successfully removed Storyteller role from {user.display_name}')
+            await response(interaction, 'You already had the Storyteller role, removed it')
+        else:
+            await user.add_roles(storyteller_role)
+            logger.info(f'Successfully added Storyteller role to {user.display_name}')
+            await response(interaction, 'Successfully gave you Storyteller role')
     except discord.Forbidden:
-        await response(interaction, 'Bot is not allowed to give you Storyteller role, ask a moderator')
-        logger.error(f'Could not add Storyteller role to {user.display_name} due to lack of authorization')
+        logger.error(f'Could not change Storyteller role of {user.display_name} due to lack of authorization')
+        await response(interaction, 'Bot is not allowed to change your Storyteller role, ask a moderator')
 
 @client.tree.command()
 async def help(interaction: discord.Interaction, page: app_commands.Range[int, 1, 2]):
@@ -328,4 +301,6 @@ async def help(interaction: discord.Interaction, page: app_commands.Range[int, 1
     await interaction.response.send_message(DOCUMENTATION_STRINGS[index], ephemeral=True, delete_after=180)
 
 
-client.run(TOKEN)
+if __name__ == '__main__':
+    client.run(load_token_from_file(TOKEN_PATH))
+

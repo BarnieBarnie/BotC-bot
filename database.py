@@ -6,25 +6,25 @@ class Database:
     def __init__(self, guild: discord.Guild) -> None:
         self.guild = guild
         self.guild_name = guild.name
-        self.path = DATABASE_DIR / f'{self.guild_name}_{self.guild.id}.json'
-        self.storyteller_role_id = None
+        self.path = DATABASE_DIR / f'{self.guild.id}.json'
         self.timers = {}
 
         if self.path.exists():
             with open(self.path, 'r') as f:
                 self.dict = json.load(f)
-                self.storyteller_role_id = self.dict["storyteller_role_id"]
         else:
             self.get_dict_from_guild()
 
         self.games = self.dict.get('games')
         self.linked_players = self.dict.get('linked_players')
+        # Category ID -> ID of the user the bot created it for
+        self.created_categories = self.dict.get('created_categories', {})
 
     def save(self):
         if self.path.exists():
             self.dict["games"] = self.games
             self.dict["linked_players"] = self.linked_players
-            self.dict["storyteller_role_id"] = self.storyteller_role_id 
+            self.dict["created_categories"] = self.created_categories
         with open(self.path, 'w') as f:
             json.dump(self.dict, f, indent=2)
 
@@ -54,6 +54,6 @@ class Database:
             },
             "games": {},
             "linked_players": {},
-            "storyteller_role_id": None
+            "created_categories": {}
         }
         self.save()

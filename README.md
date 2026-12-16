@@ -4,8 +4,7 @@ Discord bot for playing Blood on the Clocktower
 ## Discord setup
 
 1. Create an application in the [Discord developer portal](https://discord.com/developers/applications)
-   and name it exactly `BotC-bot`. The bot looks up its own role by that name.
-   No privileged intents are needed.
+   (any name works). No privileged intents are needed.
 2. On the *Bot* page, reset and copy the token.
 3. Invite the bot, replacing `CLIENT_ID` with the application ID:
 
@@ -15,9 +14,9 @@ Discord bot for playing Blood on the Clocktower
 
    This grants View Channels, Manage Channels, Manage Roles, Send Messages, Manage Messages,
    Read Message History, Connect and Move Members.
-4. Make sure the server has roles named exactly `Storyteller` and `Admin`;
-   `/create_game_channels` fails halfway without them.
-5. Drag the `BotC-bot` role above `Storyteller`, otherwise the bot cannot assign it.
+4. Create a role named exactly `Storyteller`, or let the bot create it on first use. If there is a
+   role named `Admin`, it also gets access to the night channels.
+5. Drag the bot's role above `Storyteller`, otherwise the bot cannot assign it.
 
 ## Running
 
@@ -35,5 +34,6 @@ uv run main.py
 3. `/game` with the day category, night category and town square channel to get the game controls
 4. *Quit game* when done, then `/delete_game_channels`
 
-See `/help` in Discord for all commands. Game buttons stop working when the bot restarts:
-run `/stop_game` and then `/game` again.
+See `/help` in Discord for all commands. Game buttons keep working after a bot
+restart, but a running timer is lost. If the controls message is gone, run `/stop_game` and then
+`/game` again.

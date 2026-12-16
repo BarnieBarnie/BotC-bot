@@ -36,10 +36,10 @@ DOCUMENTATION_STRING_2 = """
 This creates the channels for a game. If you can just use existing channels by linking them to your game with /game. But if multiple games should run next to eachother use this to make channels for your game. Making channels this way is the most reliable way to make sure the bot has all the permissions to manage your game properly.
 
 /delete_game_channels
-This deletes the game channels specified by you. This will only delete channels made by this bot. It will throw an error if you try to delete non bot made categories and it won't delete anything then.
+This deletes the game channels specified by you. This will only delete channels made by this bot, and only if they were made for you or you can manage channels. It will throw an error if you try to delete non bot made categories and it won't delete anything then.
 
-/clean_channel
-This deletes all messages from a text channel. This is meant for clearing the #game-chat channel. This will only clear channels made by the bot, it will throw an error and not delete anything when trying to clear a non bot created channel.
+/clear_channel
+This deletes all messages from a text channel. This is meant for clearing the #game-chat channel. This will only clear channels made by the bot, and only if it is your game or you can manage channels. It will throw an error and not delete anything when trying to clear a non bot created channel.
 
 /st
 This gives you the Storyteller role. This allows you to see the night channels and join them. This is also needed before trying to run /game since if you have no Storyteller role you won't be able to link the night category to your game.

@@ -13,3 +13,11 @@ dependencies = [
 # Flat collection of scripts, not an installable package.
 [tool.uv]
 package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
